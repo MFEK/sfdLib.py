@@ -576,7 +576,12 @@ class SFDParser:
         else:
             assert False, (key, possub)
 
-    _CHAIN_POSSUB_KINDS = {"ContextPos2": "pos", "ChainSub2": "sub"}
+    _CHAIN_POSSUB_KINDS = {
+        "ContextPos2": "pos",
+        "ChainPos2": "pos",
+        "ContextSub2": "sub",
+        "ChainSub2": "sub",
+    }
 
     def _parseChainPosSub(self, lkey, data):
         possub = [l.strip() for l in data]
@@ -586,7 +591,7 @@ class SFDParser:
         nRules = int(nRules)
         subtable = SFDReadUTF7(subtable)
 
-        if kind == "coverage" and lkey in self._CHAIN_POSSUB_KINDS:
+        if kind in ("coverage", "glyph") and lkey in self._CHAIN_POSSUB_KINDS:
             assert nRules == 1
             match = []
             back = []
@@ -596,17 +601,27 @@ class SFDParser:
                 if ":" not in line:
                     continue
                 key, value = line.split(": ", 1)
-                if key.endswith("Coverage"):
-                    value = value.strip().split(" ")
-                if key == "Coverage":
-                    match.append(value[1:])
-                elif key == "BCoverage":
-                    back.append(value[1:])
-                elif key == "FCoverage":
-                    ahead.append(value[1:])
+                if key in ("Coverage", "BCoverage", "FCoverage"):
+                    # Coverage lines start with the glyph count.
+                    glyphs = value.strip().split(" ")[1:]
+                elif key in ("String", "BString", "FString"):
+                    # Glyph lines start with the string length, not a count.
+                    glyphs = value.split()[1:]
                 elif key == "SeqLookup":
                     index, lookup = value.strip().split(" ", 1)
                     lookups.setdefault(int(index), []).append(SFDReadUTF7(lookup))
+                    continue
+                else:
+                    continue
+                if not glyphs:
+                    # Empty backtrack/lookahead sequences are just omitted.
+                    continue
+                if key in ("Coverage", "String"):
+                    match.append(glyphs)
+                elif key in ("BCoverage", "BString"):
+                    back.append(glyphs)
+                else:
+                    ahead.append(glyphs)
             self._chainPosSub[subtable] = (
                 self._CHAIN_POSSUB_KINDS[lkey],
                 match,
@@ -1113,17 +1128,23 @@ class SFDParser:
 
     def _writeChainPosSub(self, subtable):
         kind, match, back, ahead, lookups = self._chainPosSub[subtable]
+        if not any(i in lookups for i in range(len(match))):
+            # No lookup is applied, the rule is a no-op and cannot be
+            # expressed in FEA.
+            return []
         lines = []
         lines.append(kind)
         for glyphs in back:
             lines.append(f"[{' '.join(glyphs)}]")
         for i, glyphs in enumerate(match):
-            lines.append(f"[{' '.join(glyphs)}]'")
+            line = f"[{' '.join(glyphs)}]"
             if i in lookups:
+                line += "'"
                 for lookup in lookups[i]:
-                    lines[-1] += " lookup " + self._santizeLookupName(
+                    line += " lookup " + self._santizeLookupName(
                         lookup, kind == "pos"
                     )
+            lines.append(line)
         for glyphs in ahead:
             lines.append(f"[{' '.join(glyphs)}]")
         lines.append(";")
@@ -1207,6 +1228,32 @@ class SFDParser:
             lines.append(f"@{name} = [{glyphs}];")
 
         skip = set()
+
+        # Order lookups so that lookups referenced by contextual/chaining
+        # lookups (their "helper" subtables) are defined before the lookups
+        # that reference them. FontForge emits them in the opposite order,
+        # which feaLib rejects with "Unknown lookup".
+        ordered = []
+        visited = set()
+        visiting = set()
+
+        def _add(lookup):
+            if lookup in visited or lookup in visiting:
+                return
+            visiting.add(lookup)
+            for subtable in lookups[lookup]:
+                if subtable in self._chainPosSub:
+                    for idx in self._chainPosSub[subtable][4]:
+                        for ref in self._chainPosSub[subtable][4][idx]:
+                            if ref in lookups:
+                                _add(ref)
+            visiting.discard(lookup)
+            visited.add(lookup)
+            ordered.append(lookup)
+
+        for lookup in lookups:
+            _add(lookup)
+        lookups = {lookup: lookups[lookup] for lookup in ordered}
 
         for lookup in lookups:
             kind, flag, _ = self._lookupInfo[lookup]
