@@ -576,7 +576,12 @@ class SFDParser:
         else:
             assert False, (key, possub)
 
-    _CHAIN_POSSUB_KINDS = {"ContextPos2": "pos", "ChainSub2": "sub"}
+    _CHAIN_POSSUB_KINDS = {
+        "ContextPos2": "pos",
+        "ChainPos2": "pos",
+        "ContextSub2": "sub",
+        "ChainSub2": "sub",
+    }
 
     def _parseChainPosSub(self, lkey, data):
         possub = [l.strip() for l in data]
@@ -586,7 +591,7 @@ class SFDParser:
         nRules = int(nRules)
         subtable = SFDReadUTF7(subtable)
 
-        if kind == "coverage" and lkey in self._CHAIN_POSSUB_KINDS:
+        if kind in ("coverage", "glyph") and lkey in self._CHAIN_POSSUB_KINDS:
             assert nRules == 1
             match = []
             back = []
@@ -596,17 +601,27 @@ class SFDParser:
                 if ":" not in line:
                     continue
                 key, value = line.split(": ", 1)
-                if key.endswith("Coverage"):
-                    value = value.strip().split(" ")
-                if key == "Coverage":
-                    match.append(value[1:])
-                elif key == "BCoverage":
-                    back.append(value[1:])
-                elif key == "FCoverage":
-                    ahead.append(value[1:])
+                if key in ("Coverage", "BCoverage", "FCoverage"):
+                    # Coverage lines start with the glyph count.
+                    glyphs = value.strip().split(" ")[1:]
+                elif key in ("String", "BString", "FString"):
+                    # Glyph lines start with the string length, not a count.
+                    glyphs = value.split()[1:]
                 elif key == "SeqLookup":
                     index, lookup = value.strip().split(" ", 1)
                     lookups.setdefault(int(index), []).append(SFDReadUTF7(lookup))
+                    continue
+                else:
+                    continue
+                if not glyphs:
+                    # Empty backtrack/lookahead sequences are just omitted.
+                    continue
+                if key in ("Coverage", "String"):
+                    match.append(glyphs)
+                elif key in ("BCoverage", "BString"):
+                    back.append(glyphs)
+                else:
+                    ahead.append(glyphs)
             self._chainPosSub[subtable] = (
                 self._CHAIN_POSSUB_KINDS[lkey],
                 match,
