@@ -1128,17 +1128,23 @@ class SFDParser:
 
     def _writeChainPosSub(self, subtable):
         kind, match, back, ahead, lookups = self._chainPosSub[subtable]
+        if not any(i in lookups for i in range(len(match))):
+            # No lookup is applied, the rule is a no-op and cannot be
+            # expressed in FEA.
+            return []
         lines = []
         lines.append(kind)
         for glyphs in back:
             lines.append(f"[{' '.join(glyphs)}]")
         for i, glyphs in enumerate(match):
-            lines.append(f"[{' '.join(glyphs)}]'")
+            line = f"[{' '.join(glyphs)}]"
             if i in lookups:
+                line += "'"
                 for lookup in lookups[i]:
-                    lines[-1] += " lookup " + self._santizeLookupName(
+                    line += " lookup " + self._santizeLookupName(
                         lookup, kind == "pos"
                     )
+            lines.append(line)
         for glyphs in ahead:
             lines.append(f"[{' '.join(glyphs)}]")
         lines.append(";")
@@ -1222,6 +1228,32 @@ class SFDParser:
             lines.append(f"@{name} = [{glyphs}];")
 
         skip = set()
+
+        # Order lookups so that lookups referenced by contextual/chaining
+        # lookups (their "helper" subtables) are defined before the lookups
+        # that reference them. FontForge emits them in the opposite order,
+        # which feaLib rejects with "Unknown lookup".
+        ordered = []
+        visited = set()
+        visiting = set()
+
+        def _add(lookup):
+            if lookup in visited or lookup in visiting:
+                return
+            visiting.add(lookup)
+            for subtable in lookups[lookup]:
+                if subtable in self._chainPosSub:
+                    for idx in self._chainPosSub[subtable][4]:
+                        for ref in self._chainPosSub[subtable][4][idx]:
+                            if ref in lookups:
+                                _add(ref)
+            visiting.discard(lookup)
+            visited.add(lookup)
+            ordered.append(lookup)
+
+        for lookup in lookups:
+            _add(lookup)
+        lookups = {lookup: lookups[lookup] for lookup in ordered}
 
         for lookup in lookups:
             kind, flag, _ = self._lookupInfo[lookup]
